@@ -1,10 +1,10 @@
-// Token Radar's plain dashboard. It reads window.RADAR (written beside dashboard/ by main.ts) and
+// Token Radar's plain dashboard. It reads window.RADAR_DATA (written beside dashboard/ by main.ts) and
 // renders the ranked board, a filterable table, a per-protocol detail drawer with the model's own
 // inputs and the protocol's farm plan. No network: every byte it shows is in data.js.
 (function () {
   'use strict';
 
-  var DATA = window.RADAR;
+  var DATA = window.RADAR_DATA;
   if (!DATA) return;
   var app = document.getElementById('board');
   var state = { q: '', category: 'all', tab: 'pre-token', sort: 'implied', dir: -1, selected: null };
@@ -26,14 +26,25 @@
     if (days >= 365) return (days / 365).toFixed(1) + 'y';
     return Math.max(0, Math.round(days)) + 'd';
   }
-  // The model in one function: the page recomputes a row from the snapshot figures and checks the
-  // number board.json carries, so the page's code and the board's data are visibly the same arithmetic.
+  // Recompute a row from its own base multiple and the growth and maturity factors the board stored.
   function impliedOf(row, model) {
-    var growth = Math.min(model.growth_cap, Math.max(model.growth_floor, row.change_7d === null || row.change_7d === undefined ? 0 : row.change_7d));
-    var growthMult = 1 + (growth / 100) * model.growth_weight;
-    var age = row.age_days === null || row.age_days === undefined ? model.unknown_age_days : row.age_days;
-    var maturity = model.maturity_floor + (Math.min(Math.max(age, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
-    return Math.max(1, Math.round(row.tvl_usd * model.base_multiple * growthMult * maturity));
+    var base = row.base_multiple !== null && row.base_multiple !== undefined ? row.base_multiple : model.base_multiple;
+    return Math.round(row.tvl_usd * base * row.growth_multiplier * row.maturity_multiplier);
+  }
+  function fmtMult(n) {
+    if (n === null || n === undefined || !isFinite(n)) return 'n/a';
+    return (Math.abs(n) >= 1 ? n.toFixed(2) : n.toFixed(3)) + 'x';
+  }
+  function fmtShrink(n) {
+    if (n === null || n === undefined || !isFinite(n)) return 'n/a';
+    return Math.abs(n) >= 1 ? n.toFixed(2) : n.toFixed(3);
+  }
+  function peerBasisText(row) {
+    var cat = row.category || 'Uncategorized';
+    var shrunk = fmtShrink(row.base_multiple);
+    if (!row.peer_n) return cat + ': no tokenized peers, global median used, shrunk to ' + shrunk;
+    var noun = row.peer_n === 1 ? 'tokenized peer' : 'tokenized peers';
+    return cat + ': ' + row.peer_n + ' ' + noun + ', category median ' + fmtMult(row.peer_median) + ' winsorized, shrunk to ' + shrunk;
   }
 
   function el(tag, attrs) {
@@ -282,14 +293,12 @@
   }
 
   function modelPanel() {
-    var m = DATA.model;
     return el('section', { class: 'panel model' },
       el('h2', { text: 'How implied value is computed' }),
-      el('p', { class: 'sub', text: 'Every row is scored by one function of the snapshot figures. No protocol name is special-cased, and no row is hand-picked.' }),
+      el('p', { class: 'sub', text: "Each row's base multiple is its category's peer-median mcap/TVL, winsorized at 5x and shrunk k=8 toward the global median 0.169, clamped to [0.02, 2.0]. Growth and maturity factors then adjust it." }),
       el('div', { class: 'formula' },
-        'implied = round( tvl_usd x ' + m.base_multiple + ' x (1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 x ' + m.growth_weight + ') x (' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' x ' + m.maturity_range + ') )'
-      ),
-      el('p', { class: 'sub', text: 'TVL and seven-day growth come from the snapshot. Age is the time since the protocol was first listed, the best record of how long it has run with no token; an unlisted age uses ' + m.unknown_age_days + ' days. The early radar is every pre-token protocol below the watchlist floor, by TVL, and the live-token protocols are set aside with their market caps shown.' })
+        'implied = round( tvl_usd x row.base_multiple x growth_multiplier x maturity_multiplier )'
+      )
     );
   }
 
@@ -319,6 +328,8 @@
         el('div', null, el('span', { text: 'Age with no token' }), el('b', { class: 'num', text: fmtAge(row.age_days) })),
         el('div', null, el('span', { text: 'Growth multiplier' }), el('b', { class: 'num', text: String(row.growth_multiplier) })),
         el('div', null, el('span', { text: 'Maturity multiplier' }), el('b', { class: 'num', text: String(row.maturity_multiplier) })),
+        el('div', null, el('span', { text: 'Base multiple' }), el('b', { class: 'num', text: fmtShrink(row.base_multiple) })),
+        el('div', null, el('span', { text: 'Peer basis' }), el('b', { class: 'num', text: peerBasisText(row) })),
         el('div', null, el('span', { text: 'Implied value' }), el('b', { class: 'num', text: fmtUsd(row.implied_value_usd) }))
       ),
       el('p', { class: 'sub', text: 'Model ' + DATA.model_version + ': the same function scores every protocol. The page recomputes this row as ' + fmtUsd(impliedOf(row, DATA.model)) + (impliedOf(row, DATA.model) === row.implied_value_usd ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.') + ' This is an estimate, not a price.' })

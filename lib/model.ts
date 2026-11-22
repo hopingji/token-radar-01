@@ -80,6 +80,8 @@ export interface BoardRow {
   implied_value_usd: number;
   model: {
     base_multiple: number;
+    peer_n: number;
+    peer_median: number;
     growth_pct: number;
     growth_multiplier: number;
     maturity_multiplier: number;
@@ -103,6 +105,9 @@ export interface RadarRow {
   implied_value_usd: number;
   growth_multiplier: number;
   maturity_multiplier: number;
+  base_multiple: number;
+  peer_n: number;
+  peer_median: number;
 }
 
 /** A protocol that already has a token, shown apart from the ranked board. */
@@ -164,6 +169,12 @@ const SHRINK_PRIOR = 8;
 
 const MULTIPLE_MIN = 0.02;
 const MULTIPLE_MAX = 2;
+/**
+ * Cap on a peer multiple before any median. 5.0 sits just under the 95th
+ * percentile (5.13) of the 144 tokenized peers. Rain's 400.20x Prediction
+ * Market multiple is the tail this trims.
+ */
+const PEER_MULTIPLE_CAP = 5.0;
 const DAY_MS = 86_400_000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -298,7 +309,8 @@ function peerTable(protocols: readonly SnapshotProtocol[]): PeerTable {
   const grouped = new Map<string, number[]>();
   for (const protocol of protocols) {
     if (protocol.mcap_usd === null || protocol.tvl_usd <= 0) continue;
-    const multiple = protocol.mcap_usd / protocol.tvl_usd;
+    const rawMultiple = protocol.mcap_usd / protocol.tvl_usd;
+    const multiple = rawMultiple > PEER_MULTIPLE_CAP ? PEER_MULTIPLE_CAP : rawMultiple;
     all.push(multiple);
     if (protocol.category === null) continue;
     const bucket = grouped.get(protocol.category);
@@ -314,9 +326,9 @@ function peerTable(protocols: readonly SnapshotProtocol[]): PeerTable {
 }
 
 /**
- * Category median of peer multiples, shrunk toward the global median.
+ * Per-category peer-median multiple, winsorized at 5x, shrunk k=8 toward
+ * the global median, then clamped to [0.02, 2.0].
  * A null category, or a category with no peers, uses the global median.
- * The result is clamped to [0.02, 2].
  */
 function baseMultiple(category: string | null, peers: PeerTable): number {
   let raw = peers.globalMedian;
@@ -327,6 +339,14 @@ function baseMultiple(category: string | null, peers: PeerTable): number {
     }
   }
   return clamp(raw, MULTIPLE_MIN, MULTIPLE_MAX);
+}
+
+/** Peer count and the winsorized category median. No peers: count 0 and the global median. */
+function peerEvidence(category: string | null, peers: PeerTable): { n: number; median: number } {
+  if (category === null) return { n: 0, median: peers.globalMedian };
+  const bucket = peers.byCategory.get(category);
+  if (bucket === undefined || bucket.n === 0) return { n: 0, median: peers.globalMedian };
+  return { n: bucket.n, median: bucket.median };
 }
 
 /** Whole days from listed_at to as_of. Null when the listing date is absent or not a date. */
@@ -430,6 +450,8 @@ interface Scored {
   age: number | null;
   implied: number;
   base: number;
+  peerN: number;
+  peerMedian: number;
   growthPct: number;
   growthMultiplier: number;
   maturityMultiplier: number;
@@ -442,6 +464,7 @@ export function buildBoard(snapshot: Snapshot): BoardRow[] {
   for (const protocol of snapshot.protocols) {
     if (!isRankable(protocol)) continue;
     const age = ageDays(snapshot.as_of, protocol.listed_at);
+    const evidence = peerEvidence(protocol.category, peers);
     const base = baseMultiple(protocol.category, peers);
     const { growthPct, growthMultiplier } = growthOf(protocol.change_7d);
     const maturity = maturityMultiplier(age);
@@ -451,6 +474,8 @@ export function buildBoard(snapshot: Snapshot): BoardRow[] {
       age,
       implied,
       base,
+      peerN: evidence.n,
+      peerMedian: evidence.median,
       growthPct,
       growthMultiplier,
       maturityMultiplier: maturity,
@@ -482,6 +507,8 @@ export function buildBoard(snapshot: Snapshot): BoardRow[] {
       implied_value_usd: row.implied,
       model: {
         base_multiple: row.base,
+        peer_n: row.peerN,
+        peer_median: row.peerMedian,
         growth_pct: row.growthPct,
         growth_multiplier: row.growthMultiplier,
         maturity_multiplier: row.maturityMultiplier,
@@ -507,6 +534,9 @@ function radarRow(row: BoardRow): RadarRow {
     implied_value_usd: row.implied_value_usd,
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
+    base_multiple: row.model.base_multiple,
+    peer_n: row.model.peer_n,
+    peer_median: row.model.peer_median,
   };
 }
 
@@ -546,7 +576,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     model_version: MODEL_VERSION,
     watchlist_size: snapshot.watchlist.length,
     board_size: board.length,
-    early_size: board.length,
+    early_size: board.filter((row) => row.tvl_usd < snapshot.floor_usd).length,
     live_size: live.length,
     rows: board.map(radarRow),
     live,
