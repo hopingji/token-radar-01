@@ -124,7 +124,7 @@ tbody tr[data-selected="true"] { background: color-mix(in srgb, var(--accent) 8%
 .equation { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--step-2); font-family: var(--font-num); font-size: 13px; }
 .equation div { display: flex; justify-content: space-between; gap: var(--step-3); min-width: 0; }
 .equation span { color: var(--muted); }
-.equation b { overflow-wrap: anywhere; text-align: right; }
+.equation b { overflow-wrap: anywhere; text-align: right; white-space: normal; }
 .steps { margin: 0; padding-left: var(--step-5); display: grid; gap: var(--step-3); }
 .steps li { padding-left: var(--step-1); }
 .steps b { display: block; font-weight: 500; }
